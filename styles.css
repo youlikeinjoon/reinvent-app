@@ -212,3 +212,4 @@ body.editing .toast{bottom:calc(var(--tabs-h) + 84px + env(safe-area-inset-botto
 .diff tbody th{width:24%;color:var(--muted);font-weight:700}
 .diff td:nth-child(2){background:var(--green-bg)}
 .diff i{color:var(--muted)}
+.time span small{display:block;font-size:10.5px;color:var(--muted)}

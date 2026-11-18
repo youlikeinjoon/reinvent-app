@@ -10,7 +10,7 @@ import {
 } from './vendor/firebase.js';
 import { firebaseConfig, VIEWER_EMAIL, viewerPassword, emulator } from './firebase-config.js';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const COLS = ['sessions', 'places', 'meta'];
 const K = { person: 'rv.person', tab: 'rv.tab', cat: 'rv.cat', lastSync: 'rv.lastSync', outbox: 'rv.outbox' };
 const store = {
@@ -181,7 +181,8 @@ function fmtAt(at) {
 /* ---------- 분류 ---------- */
 const TYPE = {
   Keynote: ['키노트', 'sem'], Breakout: ['세션', 'sem'], Workshop: ['워크숍', 'sem'], Seminar: ['세미나', 'sem'],
-  Dinner: ['저녁', 'meal'], Lunch: ['점심', 'meal'], Travel: ['이동', 'travel'], Hotel: ['숙소', 'travel'], Other: ['행사', 'other'],
+  Dinner: ['저녁', 'meal'], Lunch: ['점심', 'meal'], '업체 Meeting': ['업체 미팅', 'other'], '저녁 액티비티': ['저녁 액티비티', 'meal'],
+  Travel: ['이동', 'travel'], Hotel: ['숙소', 'travel'], Other: ['행사', 'other'],
 };
 const CATS = [
   ['megazone', '메가존 행사', '메가존 클라우드 행사', '날짜순 · 참여 문의는 메가존 담당 AM'],
@@ -289,7 +290,7 @@ const ICON_MAP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6
 const ICON_LINK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const forPerson = s => !S.person || !s.attendees.length || s.attendees.includes(S.person);
-const matchesQuery = (s, q) => [s.title, s.location, s.note, s.people, s.type, s.track].some(v => String(v || '').toLowerCase().includes(q));
+const matchesQuery = (s, q) => [s.title, s.location, s.note, s.people, s.guests, s.type, s.track].some(v => String(v || '').toLowerCase().includes(q));
 
 function renderSchedule() {
   const { people } = S.model;
@@ -335,8 +336,10 @@ function renderScheduleBody() {
 
 function sessionState(s, d) {
   if (d !== todayStr()) return '';
-  const a = toMin(s.start), b = toMin(s.end), n = nowMin();
+  const a = toMin(s.start), n = nowMin();
+  let b = toMin(s.end);
   if (a == null) return '';
+  if (b != null && b <= a) b += 24 * 60; // 자정을 넘겨 끝나는 일정
   if (b != null && a <= n && n < b) return 'now';
   if (b != null && n >= b) return 'past';
   if (b == null && n >= a + 60) return 'past';
@@ -351,10 +354,11 @@ function sessionCard(s, d) {
   const isNext = upcoming && upcoming.id === s.id && !st;
   const open = S.open.has(s.id);
   const all = S.model.people.length && s.attendees.length === S.model.people.length;
-  const who = s.attendees.length && !all ? s.attendees.join(' · ') : '';
+  const who = [s.attendees.length && !all ? s.attendees.join(' · ') : '', s.guests ? `외부: ${s.guests}` : ''].filter(Boolean).join(' · ');
+  const overnight = s.start && s.end && s.end <= s.start;
   return `<li class="card s-card ${st} ${open ? 'open' : ''}">
     <button class="card-main" data-act="toggle" data-v="${esc(s.id)}" aria-expanded="${open}">
-      <div class="time"><b>${esc(s.start || '—')}</b>${s.end ? `<span>${esc(s.end)}</span>` : ''}</div>
+      <div class="time"><b>${esc(s.start || '—')}</b>${s.end ? `<span>${esc(s.end)}${overnight ? '<small>다음 날</small>' : ''}</span>` : ''}</div>
       <div class="body">
         <div class="badges"><span class="badge ${cls}">${esc(label)}</span>${s.track === 'Security' ? '<span class="badge sec">Security</span>' : ''}${st === 'now' ? '<span class="badge now">진행 중</span>' : ''}${isNext ? '<span class="badge next">다음</span>' : ''}${s._pending ? '<span class="badge memo">저장 대기</span>' : ''}</div>
         <h3>${esc(s.title || '(제목 없음)')}</h3>
@@ -374,6 +378,7 @@ function sessionDetail(s) {
   return `<div class="detail">
     ${s.people ? `<p class="kv"><b>${TYPE[s.type] && TYPE[s.type][1] === 'sem' ? '연사' : '참고'}</b> · ${esc(s.people)}</p>` : ''}
     ${s.attendees.length ? `<p class="kv"><b>출장자</b> · ${esc(s.attendees.join(' · '))}</p>` : ''}
+    ${s.guests ? `<p class="kv"><b>외부 참석자</b> · ${esc(s.guests)}</p>` : ''}
     ${s.note ? `<div class="note">${linkify(s.note)}</div>` : ''}
     <div class="actions">
       ${mapUrl && !travel ? `<a class="btn" href="${esc(mapUrl)}" target="_blank" rel="noopener">${ICON_MAP}${p ? esc(p.k || p.n) : '지도에서 보기'}</a>` : ''}
@@ -649,7 +654,7 @@ function openSetEditPwSheet(first) {
 
 /* ---------- 저장: 바꾼 칸만 · 오프라인 대기 목록 · 충돌 확인 ---------- */
 const FIELD_LABEL = {
-  title: '제목', date: '날짜', start: '시작', end: '끝', type: '종류', track: '트랙', location: '장소', attendees: '출장자', people: '연사·참고', note: '메모',
+  title: '제목', date: '날짜', start: '시작', end: '끝', type: '종류', track: '트랙', location: '장소', attendees: '출장자', guests: '외부 참석자', people: '연사·참고', note: '메모',
   k: '이름(한글)', n: '이름(영문)', c: '분류', pr: '가격대', at: '행사 일시', t: '종류 설명', v: '위치', h: '숙소 표시', memo: '메모 배지',
   d: '소개', x: '방문 팁', w: '공식 사이트', map: '지도 링크', ll: '좌표', m: '일정 연결 단어', mapUrl: '구글 공유맵 링크', cid: '지도 ID',
 };
@@ -829,24 +834,25 @@ function openSessionSheet(id) {
     fields: [
       { name: 'title', label: '제목', required: true, value: base.title, ph: '예: [SEC203] 멀티클라우드 통합 보안' },
       { name: 'date', label: '날짜', type: 'date', required: true, value: base.date, half: true },
-      { name: 'type', label: '종류', type: 'select', options: TYPE_OPTS, value: base.type, half: true },
+      { name: 'type', label: '종류', type: 'select', options: TYPE[base.type] || !base.type ? TYPE_OPTS : [...TYPE_OPTS, [base.type, base.type]], value: base.type, half: true },
       { name: 'start', label: '시작', type: 'time', value: base.start, half: true },
       { name: 'end', label: '끝', type: 'time', value: base.end, half: true },
       { name: 'track', label: '트랙', type: 'select', options: [['General', 'General'], ['Security', 'Security']], value: base.track || 'General', half: true },
       { name: 'location', label: '장소', value: base.location, ph: '예: Venetian L2 · Venetian Theatre' },
       { name: 'attendees', label: '출장자', type: 'people', options: S.model.people, value: base.attendees },
+      { name: 'guests', label: '외부 참석자', value: base.guests, ph: '예: 메가존 담당자, AWS 어카운트 매니저 · 쉼표로 구분' },
       { name: 'people', label: '연사·참고', value: base.people },
       { name: 'note', label: '메모', type: 'textarea', rows: 6, value: base.note },
     ],
     onSubmit: v => {
       if (!v.title) { formErr('제목을 넣어주세요.'); return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(v.date || '')) { formErr('날짜를 골라주세요.'); return; }
-      if (v.start && v.end && v.end < v.start) { formErr('끝 시간이 시작보다 빨라요.'); return; }
+      if (v.start && v.end && v.end === v.start) { formErr('끝 시간이 시작과 같아요.'); return; }
       let attendees = [].concat(v.attendees || []);
       for (const n of String(v.attendees_extra || '').split(',').map(x => x.trim()).filter(Boolean)) if (!attendees.includes(n)) attendees.push(n);
       if (s && sameSet(attendees, s.attendees)) attendees = s.attendees; // 순서만 다른 건 바뀐 걸로 치지 않음
       const docId = s ? s.id : `s-${Date.now()}`;
-      const data = { title: v.title, date: v.date, start: v.start || '', end: v.end || '', type: v.type, track: v.track, location: v.location || '', attendees, people: v.people || '', note: v.note || '' };
+      const data = { title: v.title, date: v.date, start: v.start || '', end: v.end || '', type: v.type, track: v.track, location: v.location || '', attendees, guests: v.guests || '', people: v.people || '', note: v.note || '' };
       S.day = v.date; S.open.add(docId); S.query = '';
       if (s) saveEdit('sessions', docId, data, s, '일정을 고쳤어요.'); else setDirect('sessions', docId, data, '일정을 추가했어요.');
       renderSchedule();
