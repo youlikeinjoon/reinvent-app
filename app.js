@@ -10,7 +10,7 @@ import {
 } from './vendor/firebase.js';
 import { firebaseConfig, VIEWER_EMAIL, viewerPassword, emulator } from './firebase-config.js';
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const COLS = ['sessions', 'places', 'meta'];
 const K = { person: 'rv.person', tab: 'rv.tab', cat: 'rv.cat', lastSync: 'rv.lastSync', outbox: 'rv.outbox' };
 const store = {
@@ -35,6 +35,11 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const linkify = s => esc(s).replace(/https?:\/\/[^\s<>"')]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 const pad = n => String(n).padStart(2, '0');
+// 동기화 도구는 '배열 안의 배열'을 {"_a": [...]}로 감싸 저장합니다(Firestore 제약). 화면에 쓸 때 원래 모양으로 되돌립니다.
+const unwrap = v => Array.isArray(v) ? v.map(unwrap)
+  : v && typeof v === 'object' && v.constructor === Object
+    ? (Object.keys(v).length === 1 && Array.isArray(v._a) ? v._a.map(unwrap) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unwrap(x)])))
+    : v;
 const safeUrl = u => /^https:\/\/\S+$/i.test(String(u || ''));
 
 /* ---------- Firebase ---------- */
@@ -126,6 +131,7 @@ function buildModel() {
   const metaList = overlay('meta');
   const metaDoc = metaList.find(d => d.id === 'trip');
   const settings = metaList.find(d => d.id === 'settings') || {};
+  const weather = metaList.find(d => d.id === 'weather') || null;
   const meta = { title: 'AWS re:Invent 2026', start: '', end: '', location: '', note: '', mapUrl: '', ...(metaDoc || {}) };
   const sessions = overlay('sessions').map(d => ({ ...d, attendees: Array.isArray(d.attendees) ? d.attendees : [] }))
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.start || '99').localeCompare(b.start || '99') || (a.title || '').localeCompare(b.title || ''));
@@ -139,7 +145,7 @@ function buildModel() {
   if (/^\d{4}-\d{2}-\d{2}$/.test(meta.start) && /^\d{4}-\d{2}-\d{2}$/.test(meta.end) && meta.start <= meta.end) {
     for (let d = meta.start, i = 0; d <= meta.end && i < 60; d = addDays(d, 1), i++) dates.add(d);
   }
-  return { meta, settings, sessions, places, hotel, people, days: [...dates].sort() };
+  return { meta, settings, weather, sessions, places, hotel, people, days: [...dates].sort() };
 }
 
 /* ---------- 날짜·시간 ---------- */
@@ -176,6 +182,26 @@ function fmtAt(at) {
   const a = `${m[1]}-${m[2]}-${m[3]}`;
   const b = m[4] ? `${m[1]}-${m[4]}-${m[5]}` : null;
   return `${dayLabel(a)}${b ? ` ~ ${dayLabel(b)}` : ''}${m[6] ? ` · ${m[6]}` : ''}`;
+}
+
+/* ---------- 날씨 (원본 아티팩트의 meta/weather) ---------- */
+const WX = { sun: ['☀️', '맑음'], partly: ['🌤️', '구름 조금'], cloud: ['☁️', '흐림'], shower: ['🌦️', '소나기'], rain: ['🌧️', '비'], storm: ['⛈️', '뇌우'], snow: ['🌨️', '눈'] };
+const num = v => (v !== null && v !== '' && Number.isFinite(+v) ? Math.round(+v) : null);
+const wxOf = d => { const w = S.model && S.model.weather; return w && w.days && w.days[d] ? w.days[d] : null; };
+function wxChip(d) {
+  const w = wxOf(d);
+  if (!w) return '';
+  const lo = num(w.lo), hi = num(w.hi);
+  return `<em class="wx">${(WX[w.c] || [''])[0]} ${lo ?? '–'}°/${hi ?? '–'}°</em>`;
+}
+function wxLine(d) {
+  const w = wxOf(d), src = S.model.weather;
+  if (!w) return '';
+  const [icon, label] = WX[w.c] || ['', ''];
+  const p = num(w.p);
+  const link = src.source ? (safeUrl(src.sourceUrl) ? `<a href="${esc(src.sourceUrl)}" target="_blank" rel="noopener">${esc(src.source)}</a>` : esc(src.source)) : '';
+  return `<p class="wx-line"><span class="wx-main">${icon} ${esc(label)} · 최저 ${num(w.lo) ?? '–'}° / 최고 ${num(w.hi) ?? '–'}°${p != null ? ` · 강수 ${p}%` : ''}</span>
+    <span class="wx-src">라스베이거스 예보${src.updated ? ` · ${esc(src.updated)} 기준` : ''}${link ? ` · ${link}` : ''}</span></p>`;
 }
 
 /* ---------- 분류 ---------- */
@@ -323,11 +349,12 @@ function renderScheduleBody() {
   const days = S.model.days.map(d => {
     const n = list.filter(s => s.date === d).length;
     return `<button class="day ${d === S.day ? 'active' : ''} ${d === t ? 'today' : ''} ${n ? '' : 'none'}" data-act="day" data-v="${d}" aria-pressed="${d === S.day}">
-      <b>${md(d)}</b><span>${d === t ? '오늘' : wd(d)} · ${n}</span></button>`;
+      <b>${md(d)}</b><span>${d === t ? '오늘' : wd(d)} · ${n}</span>${wxChip(d)}</button>`;
   }).join('');
   const items = list.filter(s => s.date === S.day);
   box.innerHTML = `
     <div class="days" id="days">${days}</div>
+    ${wxLine(S.day)}
     <p class="hint">시간과 '오늘'은 모두 라스베이거스 현지 기준이에요. 카드를 누르면 자세한 내용이 보여요.</p>
     ${items.length ? `<ol class="cards">${items.map(s => sessionCard(s, S.day)).join('')}</ol>` : '<p class="empty">이 날은 등록된 일정이 없어요.</p>'}`;
   const active = box.querySelector('.day.active');
@@ -360,7 +387,7 @@ function sessionCard(s, d) {
     <button class="card-main" data-act="toggle" data-v="${esc(s.id)}" aria-expanded="${open}">
       <div class="time"><b>${esc(s.start || '—')}</b>${s.end ? `<span>${esc(s.end)}${overnight ? '<small>다음 날</small>' : ''}</span>` : ''}</div>
       <div class="body">
-        <div class="badges"><span class="badge ${cls}">${esc(label)}</span>${s.track === 'Security' ? '<span class="badge sec">Security</span>' : ''}${st === 'now' ? '<span class="badge now">진행 중</span>' : ''}${isNext ? '<span class="badge next">다음</span>' : ''}${s._pending ? '<span class="badge memo">저장 대기</span>' : ''}</div>
+        <div class="badges"><span class="badge ${cls}">${esc(label)}</span>${s.track === 'Security' ? '<span class="badge sec">Security</span>' : ''}${st === 'now' ? '<span class="badge now">진행 중</span>' : ''}${isNext ? '<span class="badge next">다음</span>' : ''}${hasBrief(s) ? '<span class="badge memo">브리핑</span>' : ''}${s._pending ? '<span class="badge memo">저장 대기</span>' : ''}</div>
         <h3>${esc(s.title || '(제목 없음)')}</h3>
         ${s.location ? `<p class="loc">${esc(s.location)}</p>` : ''}
         ${who ? `<p class="who">${esc(who)}</p>` : ''}
@@ -371,6 +398,31 @@ function sessionCard(s, d) {
   </li>`;
 }
 
+const hasBrief = s => { const b = s.brief; return !!(b && typeof b === 'object' && ((b.counterparts && (b.counterparts._a || b.counterparts).length) || b.research || b.points)); };
+function briefHtml(s) {
+  const b = unwrap(s.brief) || {};
+  const list = v => (Array.isArray(v) ? v : []);
+  const people = list(b.counterparts).map(p => `<article class="bio">
+      <h4>${esc(p.name || '')}${p.en ? ` <small>${esc(p.en)}</small>` : ''}</h4>
+      ${p.title ? `<p class="bio-title">${esc(p.title)}</p>` : ''}
+      ${p.email ? `<p><a href="mailto:${esc(p.email)}">${esc(p.email)}</a></p>` : ''}
+      ${list(p.summary).map(x => `<p class="bio-text">${esc(x)}</p>`).join('')}
+      ${list(p.career).length ? `<h5>주요 경력</h5><dl class="bio-career">${list(p.career).map(c => { const [y, r] = list(c); return `<dt>${esc(y || '')}</dt><dd>${esc(r || '')}</dd>`; }).join('')}</dl>` : ''}
+      ${list(p.education).length ? `<h5>학력</h5><ul class="bio-edu">${list(p.education).map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+    </article>`).join('');
+  const src = a => list(a).filter(x => safeUrl(x.url)).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.label || '출처')}</a>`).join(' · ');
+  const sec = (r, cls) => r && list(r.items).length ? `<section class="brief-sec ${cls}"><h4>${esc(r.title || '')}</h4>${r.note ? `<p class="muted">${esc(r.note)}</p>` : ''}
+      <ul class="brief-list">${list(r.items).map(i => `<li>${i.h ? `<strong>${esc(i.h)}</strong> ` : ''}${esc(i.t || '')}${list(i.src).length ? ` <span class="src">${src(i.src)}</span>` : ''}</li>`).join('')}</ul></section>` : '';
+  return `<p class="sheet-note">${esc(dayLabel(s.date))} ${esc([s.start, s.end].filter(Boolean).join('–'))}${s.location ? ` · ${esc(s.location)}` : ''}${s.guests ? `<br>외부 참석자 · ${esc(s.guests)}` : ''}</p>
+    ${people ? `<h3 class="brief-h">상대 임원</h3>${people}` : ''}${sec(b.research, '')}${sec(b.points, 'points')}
+    ${b.asOf ? `<p class="muted brief-asof">자료 기준일 ${esc(b.asOf)}</p>` : ''}`;
+}
+function openBrief(id) {
+  const s = S.model.sessions.find(x => x.id === id);
+  if (!s) return;
+  openSheet({ title: s.title || '미팅 브리핑', html: briefHtml(s), submit: '닫기', noCancel: true, onSubmit: closeSheet });
+}
+
 function sessionDetail(s) {
   const p = placeForSession(s);
   const mapUrl = p ? placeMapUrl(p) : s.location ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.location} Las Vegas`)}` : '';
@@ -379,7 +431,9 @@ function sessionDetail(s) {
     ${s.people ? `<p class="kv"><b>${TYPE[s.type] && TYPE[s.type][1] === 'sem' ? '연사' : '참고'}</b> · ${esc(s.people)}</p>` : ''}
     ${s.attendees.length ? `<p class="kv"><b>출장자</b> · ${esc(s.attendees.join(' · '))}</p>` : ''}
     ${s.guests ? `<p class="kv"><b>외부 참석자</b> · ${esc(s.guests)}</p>` : ''}
+    ${s.note && s.type === '업체 Meeting' ? '<p class="kv"><b>목적</b></p>' : ''}
     ${s.note ? `<div class="note">${linkify(s.note)}</div>` : ''}
+    ${hasBrief(s) ? `<div class="actions"><button class="btn green" type="button" data-act="brief" data-v="${esc(s.id)}">📋 미팅 브리핑 보기</button></div>` : ''}
     <div class="actions">
       ${mapUrl && !travel ? `<a class="btn" href="${esc(mapUrl)}" target="_blank" rel="noopener">${ICON_MAP}${p ? esc(p.k || p.n) : '지도에서 보기'}</a>` : ''}
       ${p ? `<button class="btn" type="button" data-act="goPlace" data-v="${esc(p.id)}">장소 안내 보기</button>` : ''}
@@ -967,6 +1021,7 @@ document.addEventListener('click', e => {
       if (S.tab === 'places') renderPlaces(); else renderScheduleBody();
       break;
     case 'cat': S.cat = v; store.set(K.cat, v); renderPlaces(); break;
+    case 'brief': openBrief(v); break;
     case 'goPlace': {
       S.open.add('p:' + v); S.cat = 'all'; S.tab = 'places'; store.set(K.tab, 'places');
       render();

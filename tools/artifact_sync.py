@@ -42,22 +42,27 @@ def call(url, body=None, token=None, method=None):
         sys.exit(f'요청 실패 {e.code}: {e.read().decode(errors="replace")[:500]}')
 
 
+# Firestore는 배열 안에 배열을 바로 넣을 수 없어서, 안쪽 배열은 {"_a": [...]} 맵으로 감싸 저장하고 읽을 때 되돌립니다.
 def dec(v):
     k, x = next(iter(v.items()))
     if k == 'arrayValue': return [dec(i) for i in x.get('values', [])]
-    if k == 'mapValue': return {a: dec(b) for a, b in x.get('fields', {}).items()}
+    if k == 'mapValue':
+        m = {a: dec(b) for a, b in x.get('fields', {}).items()}
+        return m['_a'] if set(m) == {'_a'} and isinstance(m['_a'], list) else m
     if k == 'integerValue': return int(x)
     if k == 'nullValue': return None
     return x
 
 
-def enc(v):
+def enc(v, in_list=False):
     if v is None: return {'nullValue': None}
     if isinstance(v, bool): return {'booleanValue': v}
     if isinstance(v, int): return {'integerValue': str(v)}
     if isinstance(v, float): return {'doubleValue': v}
     if isinstance(v, str): return {'stringValue': v}
-    if isinstance(v, list): return {'arrayValue': {'values': [enc(x) for x in v]} if v else {}}
+    if isinstance(v, list):
+        arr = {'arrayValue': {'values': [enc(x, True) for x in v]} if v else {}}
+        return {'mapValue': {'fields': {'_a': arr}}} if in_list else arr
     if isinstance(v, dict): return {'mapValue': {'fields': {k: enc(x) for k, x in v.items()}}}
     raise TypeError(v)
 
